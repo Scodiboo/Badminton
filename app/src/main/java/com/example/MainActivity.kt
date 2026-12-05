@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -15,9 +16,11 @@ import androidx.navigation.compose.rememberNavController
 import com.example.game.data.AppStrings
 import com.example.game.model.MatchMode
 import com.example.game.model.NavRoutes
+import com.example.game.model.NetworkRole
 import com.example.game.ui.GameViewModel
 import com.example.game.ui.screens.GameScreen
 import com.example.game.ui.screens.HomeScreen
+import com.example.game.ui.screens.LanLobbyScreen
 import com.example.game.ui.screens.ModeSelectScreen
 import com.example.game.ui.screens.ProfileScreen
 import com.example.game.ui.screens.ResultsScreen
@@ -45,11 +48,26 @@ fun SmashCourtApp(viewModel: GameViewModel = viewModel()) {
     val profile by viewModel.careerProfile.collectAsStateWithLifecycle()
     val matchConfig by viewModel.matchConfig.collectAsStateWithLifecycle()
     val hudState by viewModel.hudState.collectAsStateWithLifecycle()
+    val lanLobbyState by viewModel.lanLobbyState.collectAsStateWithLifecycle()
     val profiler by viewModel.profiler.collectAsStateWithLifecycle()
     val renderTick by viewModel.renderTick.collectAsStateWithLifecycle()
 
     val strings = AppStrings.forLanguage(settings.language)
     val effectiveQuality = viewModel.resolveEffectiveQuality(settings)
+
+    LaunchedEffect(Unit) {
+        viewModel.navigateToGameplay.collect {
+            navController.navigate(NavRoutes.GAMEPLAY) {
+                popUpTo(NavRoutes.HOME)
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.lanDisconnectNotice.collect {
+            navController.popBackStack(NavRoutes.HOME, inclusive = false)
+        }
+    }
 
     NavHost(
         navController = navController,
@@ -73,13 +91,18 @@ fun SmashCourtApp(viewModel: GameViewModel = viewModel()) {
                 matchConfig = matchConfig,
                 onQuick1v1 = {
                     viewModel.audioManager.playUiTap()
-                    viewModel.startNewMatch(MatchMode.SINGLES_1V1)
+                    viewModel.startNewOfflineMatch(MatchMode.SINGLES_1V1)
                     navController.navigate(NavRoutes.GAMEPLAY)
                 },
                 onQuick2v2 = {
                     viewModel.audioManager.playUiTap()
-                    viewModel.startNewMatch(MatchMode.DOUBLES_2V2)
+                    viewModel.startNewOfflineMatch(MatchMode.DOUBLES_2V2)
                     navController.navigate(NavRoutes.GAMEPLAY)
+                },
+                onOpenLanLobby = {
+                    viewModel.audioManager.playUiTap()
+                    viewModel.openLanLobby()
+                    navController.navigate(NavRoutes.LAN_LOBBY)
                 },
                 onOpenModeSelect = {
                     viewModel.audioManager.playUiTap()
@@ -96,6 +119,26 @@ fun SmashCourtApp(viewModel: GameViewModel = viewModel()) {
             )
         }
 
+        composable(NavRoutes.LAN_LOBBY) {
+            LanLobbyScreen(
+                strings = strings,
+                lobbyState = lanLobbyState,
+                onHostRoom = viewModel::hostLanRoom,
+                onJoinRoom = viewModel::joinLanRoom,
+                onSwitchTeam = viewModel::switchLanTeam,
+                onToggleReady = viewModel::toggleLanReady,
+                onStartMatch = viewModel::startLanMatch,
+                onLeaveRoom = {
+                    viewModel.leaveLanLobby()
+                    viewModel.openLanLobby()
+                },
+                onBackHome = {
+                    viewModel.leaveLanLobby()
+                    navController.popBackStack()
+                }
+            )
+        }
+
         composable(NavRoutes.MODE_SELECT) {
             ModeSelectScreen(
                 strings = strings,
@@ -107,7 +150,7 @@ fun SmashCourtApp(viewModel: GameViewModel = viewModel()) {
                 onSelectCourtTheme = viewModel::setCourtTheme,
                 onStartMatch = {
                     viewModel.audioManager.playUiTap()
-                    viewModel.startNewMatch()
+                    viewModel.startNewOfflineMatch()
                     navController.navigate(NavRoutes.GAMEPLAY) {
                         popUpTo(NavRoutes.HOME)
                     }
@@ -130,13 +173,20 @@ fun SmashCourtApp(viewModel: GameViewModel = viewModel()) {
                 onJump = viewModel::triggerJump,
                 onShot = viewModel::triggerShot,
                 onPauseToggle = viewModel::togglePause,
-                onRestartMatch = { viewModel.startNewMatch() },
+                onRestartMatch = {
+                    if (matchConfig.networkRole == NetworkRole.OFFLINE) {
+                        viewModel.startNewOfflineMatch()
+                    } else {
+                        viewModel.togglePause(false)
+                    }
+                },
                 onMatchFinished = {
                     navController.navigate(NavRoutes.RESULTS) {
                         popUpTo(NavRoutes.GAMEPLAY) { inclusive = true }
                     }
                 },
                 onQuitMatch = {
+                    viewModel.leaveLanLobby()
                     navController.popBackStack(NavRoutes.HOME, inclusive = false)
                 }
             )
@@ -148,12 +198,20 @@ fun SmashCourtApp(viewModel: GameViewModel = viewModel()) {
                 hudState = hudState,
                 onRematch = {
                     viewModel.audioManager.playUiTap()
-                    viewModel.startNewMatch()
-                    navController.navigate(NavRoutes.GAMEPLAY) {
-                        popUpTo(NavRoutes.RESULTS) { inclusive = true }
+                    if (matchConfig.networkRole == NetworkRole.OFFLINE) {
+                        viewModel.startNewOfflineMatch()
+                        navController.navigate(NavRoutes.GAMEPLAY) {
+                            popUpTo(NavRoutes.RESULTS) { inclusive = true }
+                        }
+                    } else if (matchConfig.networkRole == NetworkRole.LAN_HOST) {
+                        viewModel.startLanMatch()
+                    } else {
+                        viewModel.leaveLanLobby()
+                        navController.popBackStack(NavRoutes.HOME, inclusive = false)
                     }
                 },
                 onBackHome = {
+                    viewModel.leaveLanLobby()
                     navController.popBackStack(NavRoutes.HOME, inclusive = false)
                 }
             )

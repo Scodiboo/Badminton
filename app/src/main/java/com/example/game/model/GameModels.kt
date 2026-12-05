@@ -34,8 +34,8 @@ enum class TimingQuality {
 }
 
 enum class Team {
-    TEAM_A, // Left side (Human team)
-    TEAM_B  // Right side (Bot team)
+    TEAM_A, // Left side
+    TEAM_B  // Right side
 }
 
 enum class CourtTheme {
@@ -65,10 +65,22 @@ enum class RallyPhase {
     MATCH_OVER
 }
 
+enum class NetworkRole {
+    OFFLINE,
+    LAN_HOST,
+    LAN_CLIENT
+}
+
+enum class LanLobbyPhase {
+    BROWSE,
+    IN_ROOM
+}
+
 object NavRoutes {
     const val SPLASH = "splash"
     const val HOME = "home"
     const val MODE_SELECT = "mode_select"
+    const val LAN_LOBBY = "lan_lobby"
     const val GAMEPLAY = "gameplay"
     const val RESULTS = "results"
     const val SETTINGS = "settings"
@@ -80,7 +92,10 @@ data class MatchConfig(
     val mode: MatchMode = MatchMode.SINGLES_1V1,
     val difficulty: BotDifficulty = BotDifficulty.MEDIUM,
     val bestOfThree: Boolean = true,
-    val courtTheme: CourtTheme = CourtTheme.EMERALD
+    val courtTheme: CourtTheme = CourtTheme.EMERALD,
+    val networkRole: NetworkRole = NetworkRole.OFFLINE,
+    val localTeam: Team = Team.TEAM_A,
+    val localPlayerId: Int = 0
 )
 
 @Immutable
@@ -113,6 +128,47 @@ data class SetScore(
 )
 
 @Immutable
+data class DiscoveredLanRoom(
+    val roomCode: String,
+    val hostName: String,
+    val hostIp: String,
+    val gamePort: Int,
+    val mode: MatchMode,
+    val playerCount: Int,
+    val maxPlayers: Int,
+    val lastSeenMs: Long
+)
+
+@Immutable
+data class LobbyPlayerSlot(
+    val playerId: Int,
+    val clientId: String,
+    val name: String,
+    val team: Team,
+    val isHost: Boolean,
+    val isReady: Boolean,
+    val isBot: Boolean = false,
+    val connected: Boolean = true
+)
+
+@Immutable
+data class LanLobbyUiState(
+    val phase: LanLobbyPhase = LanLobbyPhase.BROWSE,
+    val isHost: Boolean = false,
+    val roomCode: String = "",
+    val localIp: String = "0.0.0.0",
+    val selectedMode: MatchMode = MatchMode.SINGLES_1V1,
+    val botDifficulty: BotDifficulty = BotDifficulty.MEDIUM,
+    val discoveredRooms: List<DiscoveredLanRoom> = emptyList(),
+    val slots: List<LobbyPlayerSlot> = emptyList(),
+    val myClientId: String = "",
+    val statusMessage: String = "",
+    val errorMessage: String = "",
+    val pingMs: Int = 0,
+    val isConnecting: Boolean = false
+)
+
+@Immutable
 data class MatchHudState(
     val teamAPoints: Int = 0,
     val teamBPoints: Int = 0,
@@ -136,7 +192,10 @@ data class MatchHudState(
     val longestRally: Int = 0,
     val humanCanServe: Boolean = true,
     val timingWindowActive: Boolean = false,
-    val timingQualityPreview: TimingQuality = TimingQuality.NONE
+    val timingQualityPreview: TimingQuality = TimingQuality.NONE,
+    val localTeam: Team = Team.TEAM_A,
+    val networkRole: NetworkRole = NetworkRole.OFFLINE,
+    val pingMs: Int = 0
 )
 
 @Immutable
@@ -151,7 +210,8 @@ data class ProfilerMetrics(
 class PlayerEntity(
     val id: Int,
     val team: Team,
-    val isHuman: Boolean,
+    var isHuman: Boolean,
+    var isRemoteHuman: Boolean = false,
     val isFrontDoubles: Boolean,
     var x: Float,
     var y: Float = 0f,
@@ -182,7 +242,7 @@ class ShuttleState(
 )
 
 data class PlayerInputState(
-    var moveX: Float = 0f, // -1f to 1f
+    var moveX: Float = 0f,
     var jumpPressed: Boolean = false,
     var pendingShot: ShotType? = null
 )

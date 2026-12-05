@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -77,6 +78,7 @@ fun HomeScreen(
     matchConfig: MatchConfig,
     onQuick1v1: () -> Unit,
     onQuick2v2: () -> Unit,
+    onOpenLanLobby: () -> Unit,
     onOpenModeSelect: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenSettings: () -> Unit
@@ -245,6 +247,46 @@ fun HomeScreen(
                     )
                 }
                 Icon(Icons.Rounded.Bolt, contentDescription = null)
+            }
+
+            // Local Wi-Fi / Hotspot Multiplayer CTA
+            Surface(
+                onClick = onOpenLanLobby,
+                color = ArenaSurfaceHigh,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .testTag("btn_local_wifi")
+                    .border(1.5.dp, CourtMint.copy(alpha = 0.7f), RoundedCornerShape(18.dp))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Wifi,
+                        contentDescription = strings.localWifiMatch,
+                        tint = CourtMint,
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = strings.localWifiMatch,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = strings.localWifiSubtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary
+                        )
+                    }
+                }
             }
 
             Row(

@@ -360,6 +360,16 @@ private inline fun DrawScope.drawPlayer(
         cap = StrokeCap.Round
     )
 
+    if (player.isHuman) {
+        // Subtle overhead marker above local player
+        val markerY = headY - headRadius - pxPerMeter * 0.20f
+        drawCircle(
+            color = accentColor,
+            radius = (pxPerMeter * 0.065f).coerceAtLeast(3.5f),
+            center = Offset(px, markerY)
+        )
+    }
+
     // Racket Arm & Racket (animated swing arc!)
     val swingProgress = if (player.swingTimer > 0f) {
         1f - (player.swingTimer / player.swingDuration)

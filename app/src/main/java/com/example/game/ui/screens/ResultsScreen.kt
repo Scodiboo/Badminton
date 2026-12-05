@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.game.data.UiStrings
 import com.example.game.model.MatchHudState
+import com.example.game.model.NetworkRole
 import com.example.game.model.Team
 import com.example.ui.theme.ArenaBlack
 import com.example.ui.theme.ArenaOutline
@@ -64,8 +65,14 @@ fun ResultsScreen(
 ) {
     BackHandler(onBack = onBackHome)
 
-    val won = hudState.winnerTeam == Team.TEAM_A
+    val won = hudState.winnerTeam == hudState.localTeam
     val bannerColor = if (won) ElectricLime else SmashCoral
+    val leftLabel = if (hudState.localTeam == Team.TEAM_A) strings.youTag else {
+        if (hudState.networkRole == NetworkRole.OFFLINE) "BOT" else strings.oppTag
+    }
+    val rightLabel = if (hudState.localTeam == Team.TEAM_B) strings.youTag else {
+        if (hudState.networkRole == NetworkRole.OFFLINE) "BOT" else strings.oppTag
+    }
 
     Box(
         modifier = Modifier
@@ -114,13 +121,21 @@ fun ResultsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("YOU", style = MaterialTheme.typography.titleLarge, color = ElectricLime)
+                        Text(
+                            leftLabel,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = if (hudState.localTeam == Team.TEAM_A) ElectricLime else SmashCoral
+                        )
                         Text(
                             text = "${hudState.teamASets}  -  ${hudState.teamBSets}",
                             style = MaterialTheme.typography.headlineLarge,
                             color = TextPrimary
                         )
-                        Text("BOT", style = MaterialTheme.typography.titleLarge, color = SmashCoral)
+                        Text(
+                            rightLabel,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = if (hudState.localTeam == Team.TEAM_B) ElectricLime else SmashCoral
+                        )
                     }
 
                     Row(

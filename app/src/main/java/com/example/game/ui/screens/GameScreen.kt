@@ -53,6 +53,7 @@ import com.example.game.data.UiStrings
 import com.example.game.engine.BadmintonGameEngine
 import com.example.game.model.AppSettings
 import com.example.game.model.MatchHudState
+import com.example.game.model.NetworkRole
 import com.example.game.model.ProfilerMetrics
 import com.example.game.model.QualityPreset
 import com.example.game.model.RallyPhase
@@ -323,6 +324,15 @@ fun GameScreen(
 
 @Composable
 private fun ScoreboardPill(hudState: MatchHudState, strings: UiStrings) {
+    val leftLabel = if (hudState.localTeam == Team.TEAM_A) strings.youTag else {
+        if (hudState.networkRole == NetworkRole.OFFLINE) "BOT" else strings.oppTag
+    }
+    val rightLabel = if (hudState.localTeam == Team.TEAM_B) strings.youTag else {
+        if (hudState.networkRole == NetworkRole.OFFLINE) "BOT" else strings.oppTag
+    }
+    val leftColor = if (hudState.localTeam == Team.TEAM_A) ElectricLime else SmashCoral
+    val rightColor = if (hudState.localTeam == Team.TEAM_B) ElectricLime else SmashCoral
+
     Surface(
         color = ArenaSurface.copy(alpha = 0.90f),
         shape = RoundedCornerShape(18.dp),
@@ -336,21 +346,21 @@ private fun ScoreboardPill(hudState: MatchHudState, strings: UiStrings) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Team A
+                // Team A (Left)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (hudState.servingTeam == Team.TEAM_A) {
                         Icon(
                             imageVector = Icons.Rounded.SportsTennis,
                             contentDescription = "Server",
-                            tint = ElectricLime,
+                            tint = leftColor,
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(Modifier.width(4.dp))
                     }
                     Text(
-                        text = "YOU",
+                        text = leftLabel,
                         style = MaterialTheme.typography.labelSmall,
-                        color = ElectricLime
+                        color = leftColor
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
@@ -366,15 +376,18 @@ private fun ScoreboardPill(hudState: MatchHudState, strings: UiStrings) {
                     color = ArenaSurfaceHigh,
                     shape = RoundedCornerShape(8.dp)
                 ) {
+                    val netBadge = if (hudState.networkRole != NetworkRole.OFFLINE && hudState.pingMs > 0) {
+                        " • ${hudState.pingMs}ms"
+                    } else ""
                     Text(
-                        text = "${strings.setLabel} ${hudState.currentSetIndex}  (${hudState.teamASets}-${hudState.teamBSets})",
+                        text = "${strings.setLabel} ${hudState.currentSetIndex} (${hudState.teamASets}-${hudState.teamBSets})$netBadge",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSecondary,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
 
-                // Team B
+                // Team B (Right)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = "${hudState.teamBPoints}",
@@ -384,16 +397,16 @@ private fun ScoreboardPill(hudState: MatchHudState, strings: UiStrings) {
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "BOT",
+                        text = rightLabel,
                         style = MaterialTheme.typography.labelSmall,
-                        color = SmashCoral
+                        color = rightColor
                     )
                     if (hudState.servingTeam == Team.TEAM_B) {
                         Spacer(Modifier.width(4.dp))
                         Icon(
                             imageVector = Icons.Rounded.SportsTennis,
                             contentDescription = "Server",
-                            tint = SmashCoral,
+                            tint = rightColor,
                             modifier = Modifier.size(14.dp)
                         )
                     }

@@ -1,8 +1,10 @@
 package com.example.game.engine
 
+import com.example.game.model.BotDifficulty
 import com.example.game.model.MatchConfig
 import com.example.game.model.MatchHudState
 import com.example.game.model.MatchMode
+import com.example.game.model.NetworkRole
 import com.example.game.model.PlayerEntity
 import com.example.game.model.PlayerInputState
 import com.example.game.model.RallyPhase
@@ -11,6 +13,9 @@ import com.example.game.model.ShotType
 import com.example.game.model.ShuttleState
 import com.example.game.model.Team
 import com.example.game.model.TimingQuality
+import com.example.game.net.NetGameStateSnap
+import com.example.game.net.NetPlayerSnap
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -24,7 +29,7 @@ interface GameAudioCallback {
 
 /**
  * Authoritative deterministic fixed-timestep badminton state machine & physics simulation.
- * Runs at FIXED_DT = 1/120s and exposes pre-allocated buffers for zero-GC rendering.
+ * Supports Offline Bot matches, Authoritative LAN Host (with remote inputs), and LAN Client prediction.
  */
 class BadmintonGameEngine(
     private val audioCallback: GameAudioCallback? = null
@@ -42,6 +47,7 @@ class BadmintonGameEngine(
 
     private val botAi = BotAiController()
     private val humanInput = PlayerInputState()
+    private val remoteInputs = ConcurrentHashMap<Int, PlayerInputState>()
     private val botInputScratch = PlayerInputState()
 
     private var config = MatchConfig()
@@ -69,10 +75,11 @@ class BadmintonGameEngine(
     private var perfectHitCount = 0
     private var smashCount = 0
     private var longestRally = 0
+    private var pingMs = 0
     private var hudDirty = true
     private var lastSnapshot = MatchHudState()
 
-    fun startMatch(newConfig: MatchConfig) {
+    fun startMatch(newConfig: MatchConfig, remotePlayerIds: Set<Int> = emptySet()) {
         config = newConfig
         teamAPoints = 0
         teamBPoints = 0
@@ -91,24 +98,64 @@ class BadmintonGameEngine(
         accumulator = 0f
         calloutText = ""
         calloutType = TimingQuality.NONE
+        remoteInputs.clear()
 
         players.clear()
         if (config.mode == MatchMode.SINGLES_1V1) {
-            players += PlayerEntity(id = 0, team = Team.TEAM_A, isHuman = true, isFrontDoubles = true, x = -3.2f)
-            players += PlayerEntity(id = 1, team = Team.TEAM_B, isHuman = false, isFrontDoubles = true, x = 3.2f)
+            players += PlayerEntity(
+                id = 0,
+                team = Team.TEAM_A,
+                isHuman = config.localPlayerId == 0,
+                isRemoteHuman = 0 in remotePlayerIds,
+                isFrontDoubles = true,
+                x = -3.2f
+            )
+            players += PlayerEntity(
+                id = 1,
+                team = Team.TEAM_B,
+                isHuman = config.localPlayerId == 1,
+                isRemoteHuman = 1 in remotePlayerIds,
+                isFrontDoubles = true,
+                x = 3.2f
+            )
         } else {
-            players += PlayerEntity(id = 0, team = Team.TEAM_A, isHuman = true, isFrontDoubles = true, x = -2.2f)
-            players += PlayerEntity(id = 1, team = Team.TEAM_A, isHuman = false, isFrontDoubles = false, x = -4.8f)
-            players += PlayerEntity(id = 2, team = Team.TEAM_B, isHuman = false, isFrontDoubles = true, x = 2.2f)
-            players += PlayerEntity(id = 3, team = Team.TEAM_B, isHuman = false, isFrontDoubles = false, x = 4.8f)
+            val specs = listOf(
+                Triple(0, Team.TEAM_A, true) to -2.2f,
+                Triple(1, Team.TEAM_A, false) to -4.8f,
+                Triple(2, Team.TEAM_B, true) to 2.2f,
+                Triple(3, Team.TEAM_B, false) to 4.8f
+            )
+            for ((info, startX) in specs) {
+                val (id, team, isFront) = info
+                players += PlayerEntity(
+                    id = id,
+                    team = team,
+                    isHuman = config.localPlayerId == id,
+                    isRemoteHuman = id in remotePlayerIds,
+                    isFrontDoubles = isFront,
+                    x = startX
+                )
+            }
         }
 
         prepareServe(Team.TEAM_A)
     }
 
     fun setPaused(paused: Boolean) {
-        isPaused = paused
+        if (config.networkRole == NetworkRole.OFFLINE) {
+            isPaused = paused
+        } else {
+            // In live LAN matches, keep simulation running while menu is open
+            isPaused = paused
+        }
         hudDirty = true
+    }
+
+    fun setPingMs(ping: Int) {
+        if (pingMs != ping) {
+            pingMs = ping
+            hudDirty = true
+        }
     }
 
     fun setMoveInput(moveX: Float) {
@@ -123,18 +170,97 @@ class BadmintonGameEngine(
         humanInput.pendingShot = shotType
     }
 
-    /**
-     * Advances simulation with fixed-timestep accumulator and clamps huge frame deltas.
-     */
+    fun setRemoteInput(playerId: Int, moveX: Float, jump: Boolean, shot: ShotType?) {
+        val state = remoteInputs.getOrPut(playerId) { PlayerInputState() }
+        state.moveX = moveX.coerceIn(-1f, 1f)
+        if (jump) state.jumpPressed = true
+        if (shot != null) state.pendingShot = shot
+    }
+
+    fun convertRemoteToBot(playerId: Int, name: String) {
+        val player = players.firstOrNull { it.id == playerId } ?: return
+        player.isRemoteHuman = false
+        remoteInputs.remove(playerId)
+        showCallout("$name -> BOT", TimingQuality.NONE)
+    }
+
     fun stepFrame(deltaSeconds: Float) {
-        if (isPaused || phase == RallyPhase.MATCH_OVER) return
+        if (config.networkRole == NetworkRole.OFFLINE && isPaused) return
+        if (phase == RallyPhase.MATCH_OVER) return
+
         val clampedDt = deltaSeconds.coerceIn(0f, 0.05f)
         accumulator += clampedDt
         var steps = 0
         while (accumulator >= FIXED_DT && steps < 8) {
-            fixedStep(FIXED_DT)
+            if (config.networkRole == NetworkRole.LAN_CLIENT) {
+                clientPredictedStep(FIXED_DT)
+            } else {
+                fixedStep(FIXED_DT)
+            }
             accumulator -= FIXED_DT
             steps++
+        }
+    }
+
+    /**
+     * Client-side prediction step between 20 Hz authoritative host snapshots.
+     */
+    private fun clientPredictedStep(dt: Float) {
+        if (calloutTimer > 0f) {
+            calloutTimer -= dt
+            if (calloutTimer <= 0f) {
+                calloutText = ""
+                calloutType = TimingQuality.NONE
+                hudDirty = true
+            }
+        }
+
+        trailPool.update(dt)
+        particlePool.update(dt)
+
+        for (i in players.indices) {
+            val p = players[i]
+            val minX = if (p.team == Team.TEAM_A) -BadmintonPhysics.HALF_COURT_X + 0.4f else 0.52f
+            val maxX = if (p.team == Team.TEAM_A) -0.52f else BadmintonPhysics.HALF_COURT_X - 0.4f
+
+            if (p.isHuman) {
+                p.vx = humanInput.moveX * BadmintonPhysics.PLAYER_MOVE_SPEED
+                if (humanInput.jumpPressed && p.isGrounded) {
+                    p.vy = BadmintonPhysics.PLAYER_JUMP_VELOCITY
+                    p.isGrounded = false
+                }
+                if (humanInput.pendingShot != null && p.swingTimer <= 0f) {
+                    p.swingTimer = p.swingDuration
+                }
+                humanInput.jumpPressed = false
+                humanInput.pendingShot = null
+            }
+
+            p.x = (p.x + p.vx * dt).coerceIn(minX, maxX)
+            if (abs(p.vx) > 0.4f && p.isGrounded) {
+                p.stridePhase += abs(p.vx) * dt * 2.8f
+            }
+            if (!p.isGrounded) {
+                p.vy -= BadmintonPhysics.PLAYER_GRAVITY * dt
+                p.y += p.vy * dt
+                if (p.y <= 0f) {
+                    p.y = 0f
+                    p.vy = 0f
+                    p.isGrounded = true
+                }
+            }
+            if (p.swingTimer > 0f) {
+                p.swingTimer = (p.swingTimer - dt).coerceAtLeast(0f)
+            }
+        }
+
+        if (phase == RallyPhase.RALLY_ACTIVE && shuttle.inFlight) {
+            trailEmitTimer += dt
+            if (trailEmitTimer >= 0.022f) {
+                trailEmitTimer = 0f
+                trailPool.emit(shuttle.x, shuttle.y, isPowered = shuttle.hitPowerFactor > 1.15f)
+            }
+            BadmintonPhysics.stepShuttle(shuttle, dt)
         }
     }
 
@@ -177,7 +303,6 @@ class BadmintonGameEngine(
         updatePlayers(dt, allowShot = true)
 
         if (phase == RallyPhase.SERVE_WAIT) {
-            // Keep shuttle positioned with server
             val server = findServer()
             val offsetX = if (server.team == Team.TEAM_A) 0.55f else -0.55f
             shuttle.x = server.x + offsetX
@@ -186,7 +311,6 @@ class BadmintonGameEngine(
             return
         }
 
-        // RALLY_ACTIVE shuttle simulation
         trailEmitTimer += dt
         if (trailEmitTimer >= 0.022f) {
             trailEmitTimer = 0f
@@ -201,7 +325,6 @@ class BadmintonGameEngine(
             BadmintonPhysics.StepResult.HIT_NET_FAULT -> {
                 audioCallback?.onNetHit()
                 particlePool.spawnBurst(0f, shuttle.y, 10, 2.5f, isGold = false)
-                // Striker committed net fault -> point goes to opposite team
                 val winner = if (shuttle.lastHitByTeam == Team.TEAM_A) Team.TEAM_B else Team.TEAM_A
                 awardPoint(winner, "NET FAULT!")
             }
@@ -209,7 +332,6 @@ class BadmintonGameEngine(
                 val outOfBounds = abs(shuttle.x) > BadmintonPhysics.HALF_COURT_X
                 val landedLeft = shuttle.x < 0f
                 val winner = if (outOfBounds) {
-                    // Striker hit it out
                     if (shuttle.lastHitByTeam == Team.TEAM_A) Team.TEAM_B else Team.TEAM_A
                 } else {
                     if (landedLeft) Team.TEAM_B else Team.TEAM_A
@@ -225,25 +347,26 @@ class BadmintonGameEngine(
     private fun updatePlayers(dt: Float, allowShot: Boolean) {
         for (i in players.indices) {
             val player = players[i]
-            val input = if (player.isHuman) {
-                humanInput
-            } else {
-                val mate = findTeammate(player)
-                botAi.computeInput(
-                    bot = player,
-                    teammate = mate,
-                    shuttle = shuttle,
-                    phase = phase,
-                    servingTeam = servingTeam,
-                    difficulty = config.difficulty,
-                    mode = config.mode,
-                    dt = dt,
-                    outInput = botInputScratch
-                )
-                botInputScratch
+            val input = when {
+                player.isHuman -> humanInput
+                player.isRemoteHuman -> remoteInputs.getOrPut(player.id) { PlayerInputState() }
+                else -> {
+                    val mate = findTeammate(player)
+                    botAi.computeInput(
+                        bot = player,
+                        teammate = mate,
+                        shuttle = shuttle,
+                        phase = phase,
+                        servingTeam = servingTeam,
+                        difficulty = config.difficulty,
+                        mode = config.mode,
+                        dt = dt,
+                        outInput = botInputScratch
+                    )
+                    botInputScratch
+                }
             }
 
-            // Horizontal velocity and court boundaries
             val minX = if (player.team == Team.TEAM_A) -BadmintonPhysics.HALF_COURT_X + 0.4f else 0.52f
             val maxX = if (player.team == Team.TEAM_A) -0.52f else BadmintonPhysics.HALF_COURT_X - 0.4f
             player.vx = input.moveX * BadmintonPhysics.PLAYER_MOVE_SPEED
@@ -253,7 +376,6 @@ class BadmintonGameEngine(
                 player.stridePhase += abs(player.vx) * dt * 2.8f
             }
 
-            // Jump physics
             if (input.jumpPressed && player.isGrounded) {
                 player.vy = BadmintonPhysics.PLAYER_JUMP_VELOCITY
                 player.isGrounded = false
@@ -272,11 +394,10 @@ class BadmintonGameEngine(
                 player.swingTimer = (player.swingTimer - dt).coerceAtLeast(0f)
             }
 
-            // Shot execution
             if (allowShot && input.pendingShot != null && player.swingTimer <= 0f) {
                 val reqShot = input.pendingShot!!
                 if (phase == RallyPhase.SERVE_WAIT && servingTeam == player.team) {
-                    if (player.isHuman || player == findServer()) {
+                    if (player.isHuman || player.isRemoteHuman || player == findServer()) {
                         executeServe(player)
                     }
                 } else if (phase == RallyPhase.RALLY_ACTIVE && shuttle.lastHitByTeam != player.team) {
@@ -284,9 +405,9 @@ class BadmintonGameEngine(
                 }
             }
 
-            if (player.isHuman) {
-                humanInput.jumpPressed = false
-                humanInput.pendingShot = null
+            if (player.isHuman || player.isRemoteHuman) {
+                input.jumpPressed = false
+                input.pendingShot = null
             }
         }
     }
@@ -329,10 +450,10 @@ class BadmintonGameEngine(
             return
         }
 
-        val timing = if (player.isHuman) {
+        val timing = if (player.isHuman || player.isRemoteHuman) {
             BadmintonPhysics.evaluateTiming(player.x, player.y, shuttle.x, shuttle.y, player.team)
         } else {
-            if (config.difficulty == com.example.game.model.BotDifficulty.HARD) TimingQuality.PERFECT else TimingQuality.GOOD
+            if (config.difficulty == BotDifficulty.HARD) TimingQuality.PERFECT else TimingQuality.GOOD
         }
 
         val effectiveShot = if (shotType == ShotType.SERVE) ShotType.CLEAR else shotType
@@ -387,8 +508,8 @@ class BadmintonGameEngine(
     private fun awardPoint(winner: Team, reason: String) {
         if (winner == Team.TEAM_A) teamAPoints++ else teamBPoints++
         servingTeam = winner
-        audioCallback?.onPointScored(winnerIsHumanTeam = winner == Team.TEAM_A)
-        showCallout(reason, if (winner == Team.TEAM_A) TimingQuality.PERFECT else TimingQuality.NONE)
+        audioCallback?.onPointScored(winnerIsHumanTeam = winner == config.localTeam)
+        showCallout(reason, if (winner == config.localTeam) TimingQuality.PERFECT else TimingQuality.NONE)
 
         if (isSetWon(teamAPoints, teamBPoints)) {
             completedSets += SetScore(teamAPoints, teamBPoints)
@@ -398,13 +519,15 @@ class BadmintonGameEngine(
             if (teamASets >= setsNeeded || teamBSets >= setsNeeded) {
                 winnerTeam = if (teamASets >= setsNeeded) Team.TEAM_A else Team.TEAM_B
                 phase = RallyPhase.MATCH_OVER
-                audioCallback?.onMatchOver(humanWon = winnerTeam == Team.TEAM_A)
+                audioCallback?.onMatchOver(humanWon = winnerTeam == config.localTeam)
             } else {
                 phase = RallyPhase.SET_OVER
                 phaseTimer = 1.6f
+                val wonSet = (teamAPoints > teamBPoints && config.localTeam == Team.TEAM_A) ||
+                    (teamBPoints > teamAPoints && config.localTeam == Team.TEAM_B)
                 showCallout(
-                    if (teamAPoints > teamBPoints) "SET WON!" else "SET LOST",
-                    if (teamAPoints > teamBPoints) TimingQuality.PERFECT else TimingQuality.NONE
+                    if (wonSet) "SET WON!" else "SET LOST",
+                    if (wonSet) TimingQuality.PERFECT else TimingQuality.NONE
                 )
             }
         } else {
@@ -430,7 +553,6 @@ class BadmintonGameEngine(
         shuttle.vy = 0f
         shuttle.lastHitByTeam = team
 
-        // Reset players cleanly into serve formation
         if (config.mode == MatchMode.SINGLES_1V1) {
             players[0].x = -3.0f; players[0].y = 0f; players[0].vy = 0f; players[0].isGrounded = true
             players[1].x = 3.0f; players[1].y = 0f; players[1].vy = 0f; players[1].isGrounded = true
@@ -444,7 +566,7 @@ class BadmintonGameEngine(
     }
 
     private fun findServer(): PlayerEntity {
-        return players.firstOrNull { it.team == servingTeam && it.isHuman }
+        return players.firstOrNull { it.team == servingTeam && (it.isHuman || it.isRemoteHuman) }
             ?: players.first { it.team == servingTeam }
     }
 
@@ -459,11 +581,120 @@ class BadmintonGameEngine(
         hudDirty = true
     }
 
+    fun exportNetworkSnapshot(): NetGameStateSnap {
+        return NetGameStateSnap(
+            seq = 0,
+            phase = phase,
+            teamAPoints = teamAPoints,
+            teamBPoints = teamBPoints,
+            teamASets = teamASets,
+            teamBSets = teamBSets,
+            currentSetIndex = currentSetIndex,
+            servingTeam = servingTeam,
+            rallyHits = rallyHits,
+            shuttleX = shuttle.x,
+            shuttleY = shuttle.y,
+            shuttleVx = shuttle.vx,
+            shuttleVy = shuttle.vy,
+            shuttleAngle = shuttle.angleRad,
+            shuttleInFlight = shuttle.inFlight,
+            shuttlePower = shuttle.hitPowerFactor,
+            lastHitTeam = shuttle.lastHitByTeam,
+            winnerTeam = winnerTeam,
+            calloutType = calloutType,
+            calloutText = calloutText,
+            players = players.map { p ->
+                NetPlayerSnap(
+                    id = p.id,
+                    team = p.team,
+                    isRemoteOrHuman = p.isHuman || p.isRemoteHuman,
+                    isFrontDoubles = p.isFrontDoubles,
+                    x = p.x,
+                    y = p.y,
+                    vx = p.vx,
+                    vy = p.vy,
+                    swingTimer = p.swingTimer,
+                    stridePhase = p.stridePhase
+                )
+            }
+        )
+    }
+
+    fun applyNetworkSnapshot(snap: NetGameStateSnap) {
+        val hitHappened = snap.rallyHits > rallyHits
+        val pointHappened = snap.teamAPoints != teamAPoints || snap.teamBPoints != teamBPoints
+
+        if (snap.teamAPoints + snap.teamBPoints == 0 && (teamAPoints > 0 || teamBPoints > 0)) {
+            completedSets += SetScore(teamAPoints, teamBPoints)
+        }
+
+        phase = snap.phase
+        teamAPoints = snap.teamAPoints
+        teamBPoints = snap.teamBPoints
+        teamASets = snap.teamASets
+        teamBSets = snap.teamBSets
+        currentSetIndex = snap.currentSetIndex
+        servingTeam = snap.servingTeam
+        rallyHits = snap.rallyHits
+        if (rallyHits > longestRally) longestRally = rallyHits
+        winnerTeam = snap.winnerTeam
+
+        if (snap.calloutText.isNotEmpty() && snap.calloutText != calloutText) {
+            showCallout(snap.calloutText, snap.calloutType)
+        }
+
+        // Smooth reconciliation for shuttle
+        val sDist = abs(snap.shuttleX - shuttle.x) + abs(snap.shuttleY - shuttle.y)
+        if (!snap.shuttleInFlight || sDist > 1.35f) {
+            shuttle.x = snap.shuttleX
+            shuttle.y = snap.shuttleY
+        } else {
+            shuttle.x += (snap.shuttleX - shuttle.x) * 0.65f
+            shuttle.y += (snap.shuttleY - shuttle.y) * 0.65f
+        }
+        shuttle.vx = snap.shuttleVx
+        shuttle.vy = snap.shuttleVy
+        shuttle.angleRad = snap.shuttleAngle
+        shuttle.inFlight = snap.shuttleInFlight
+        shuttle.hitPowerFactor = snap.shuttlePower
+        shuttle.lastHitByTeam = snap.lastHitTeam
+
+        val speedKmh = (sqrt(shuttle.vx * shuttle.vx + shuttle.vy * shuttle.vy) * 11.4f).roundToInt()
+        if (speedKmh > maxShotSpeedKmh) maxShotSpeedKmh = speedKmh
+
+        if (hitHappened) {
+            val isPower = shuttle.hitPowerFactor > 1.15f
+            audioCallback?.onRacketHit(isSmash = isPower, timing = if (isPower) TimingQuality.PERFECT else TimingQuality.GOOD)
+            particlePool.spawnBurst(shuttle.x, shuttle.y, if (isPower) 14 else 8, 3.8f, isGold = isPower)
+        }
+        if (pointHappened) {
+            audioCallback?.onPointScored(winnerIsHumanTeam = snap.servingTeam == config.localTeam)
+        }
+        if (phase == RallyPhase.MATCH_OVER && winnerTeam != null) {
+            audioCallback?.onMatchOver(humanWon = winnerTeam == config.localTeam)
+        }
+
+        // Reconcile players cleanly (keep tight prediction for local player)
+        for (np in snap.players) {
+            val local = players.firstOrNull { it.id == np.id } ?: continue
+            val blend = if (local.isHuman) 0.28f else 0.72f
+            if (abs(np.x - local.x) > 1.1f) local.x = np.x else local.x += (np.x - local.x) * blend
+            if (!local.isHuman) {
+                local.y += (np.y - local.y) * 0.72f
+                local.vx = np.vx
+                local.vy = np.vy
+                local.swingTimer = np.swingTimer
+                local.stridePhase = np.stridePhase
+            }
+        }
+        hudDirty = true
+    }
+
     fun getHumanTimingPreview(): TimingQuality {
-        if (phase != RallyPhase.RALLY_ACTIVE || shuttle.lastHitByTeam == Team.TEAM_A) {
+        val human = players.firstOrNull { it.isHuman } ?: return TimingQuality.NONE
+        if (phase != RallyPhase.RALLY_ACTIVE || shuttle.lastHitByTeam == human.team) {
             return TimingQuality.NONE
         }
-        val human = players.firstOrNull { it.isHuman } ?: return TimingQuality.NONE
         val dx = abs(shuttle.x - human.x)
         val dy = shuttle.y - human.y
         if (dx > BadmintonPhysics.HIT_REACH_X * 1.15f ||
@@ -472,7 +703,7 @@ class BadmintonGameEngine(
         ) {
             return TimingQuality.NONE
         }
-        return BadmintonPhysics.evaluateTiming(human.x, human.y, shuttle.x, shuttle.y, Team.TEAM_A)
+        return BadmintonPhysics.evaluateTiming(human.x, human.y, shuttle.x, shuttle.y, human.team)
     }
 
     fun snapshotHudState(): MatchHudState {
@@ -505,9 +736,12 @@ class BadmintonGameEngine(
                 perfectHitCount = perfectHitCount,
                 smashCount = smashCount,
                 longestRally = longestRally,
-                humanCanServe = phase == RallyPhase.SERVE_WAIT && servingTeam == Team.TEAM_A,
+                humanCanServe = phase == RallyPhase.SERVE_WAIT && servingTeam == config.localTeam,
                 timingWindowActive = timing != TimingQuality.NONE,
-                timingQualityPreview = timing
+                timingQualityPreview = timing,
+                localTeam = config.localTeam,
+                networkRole = config.networkRole,
+                pingMs = pingMs
             )
         }
         return lastSnapshot
