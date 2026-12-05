@@ -21,10 +21,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.SouthEast
-import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -121,7 +121,7 @@ private fun StandardControls(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 ActionShotButton(
                     label = strings.clearLabel,
-                    icon = Icons.Rounded.TrendingUp,
+                    icon = Icons.AutoMirrored.Rounded.TrendingUp,
                     containerColor = ArenaSurfaceHigh.copy(alpha = 0.88f),
                     contentColor = CourtMint,
                     borderColor = CourtMint.copy(alpha = 0.55f),
