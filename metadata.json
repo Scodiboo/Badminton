@@ -1,0 +1,6 @@
+{
+  "name": "SmashCourt",
+  "description": "2D side-view badminton game with realistic shuttlecock physics, 1v1 and 2v2 doubles, AI bots, and shot timing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
